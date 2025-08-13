@@ -5,6 +5,10 @@ import threading
 import time
 import numpy as np
 import queue
+try:
+    import winsound
+except Exception:
+    winsound = None
 
 from tkinter import ttk
 
@@ -461,6 +465,16 @@ class ZTECsiTool:
         row = self.tot_row + 1
         self.sample_button = tk.Button(self.cfg_widget['frame'], text='开始采样(5s)', command=self.toggle_sampling, width=15)
         self.sample_button.grid(row=row, column=0, padx=5, pady=5, sticky='w')
+        duration_label = tk.Label(self.cfg_widget['frame'], text='采样时长(s):')
+        duration_label.grid(row=row, column=1, padx=5, pady=5, sticky='w')
+        self.sample_duration_var = tk.StringVar(value=str(int(self.sample_duration_seconds)))
+        self.sample_duration_combo = ttk.Combobox(self.cfg_widget['frame'], values=['1','3','5','10','30','60'], width=8, state='readonly', textvariable=self.sample_duration_var)
+        self.sample_duration_combo.grid(row=row, column=2, padx=5, pady=5, sticky='w')
+        try:
+            self.sample_duration_combo.bind('<<ComboboxSelected>>', self.on_duration_changed)
+        except Exception:
+            pass
+        self.on_duration_changed()
 
     def toggle_sampling(self):
         if self.sampling_active:
@@ -484,6 +498,7 @@ class ZTECsiTool:
         self.sample_writer_thread.start()
         self.sample_timer = threading.Timer(self.sample_duration_seconds, self.stop_sampling)
         self.sample_timer.start()
+        self.play_beep('start')
 
     def stop_sampling(self):
         self.sampling_active = False
@@ -512,9 +527,10 @@ class ZTECsiTool:
         self.sample_queue = None
         if hasattr(self, 'sample_button'):
             try:
-                self.master.after(0, lambda: self.sample_button.config(state='normal', text='开始采样(5s)'))
+                self.master.after(0, lambda: self.sample_button.config(state='normal', text=f"开始采样({str(int(self.sample_duration_seconds))}s)"))
             except Exception:
                 pass
+        self.play_beep('stop')
 
     def sample_writer_worker(self):
         while self.sample_writer_running or (self.sample_queue is not None and not self.sample_queue.empty()):
@@ -532,6 +548,46 @@ class ZTECsiTool:
                     self.mimo_writer.write(report)
             except Exception:
                 pass
+
+    def on_duration_changed(self, event=None):
+        try:
+            val = float(self.sample_duration_var.get())
+            if val <= 0:
+                val = 5.0
+        except Exception:
+            val = 5.0
+        self.sample_duration_seconds = val
+        try:
+            label_val = str(int(val)) if abs(val - int(val)) < 1e-6 else f"{val:g}"
+            if hasattr(self, 'sample_button'):
+                self.sample_button.config(text=f"开始采样({label_val}s)" if not self.sampling_active else '采样中...')
+        except Exception:
+            pass
+
+    def play_beep(self, kind='default'):
+        try:
+            if winsound is not None:
+                try:
+                    if kind == 'start':
+                        winsound.MessageBeep(winsound.MB_ICONASTERISK)
+                    elif kind == 'stop':
+                        winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+                    else:
+                        winsound.MessageBeep(-1)
+                    return
+                except Exception:
+                    try:
+                        winsound.Beep(800 if kind == 'start' else 600, 150)
+                        return
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        try:
+            # Fallback to Tk bell
+            self.master.bell()
+        except Exception:
+            pass
 
 if __name__ == "__main__":
     app = ZTECsiTool()
