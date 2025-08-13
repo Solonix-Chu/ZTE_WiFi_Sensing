@@ -2,6 +2,8 @@ import struct
 from collections import OrderedDict
 import csv
 import os
+import numpy as np
+import time
 from datetime import datetime
 
 VENDOR_MAP = {
@@ -158,3 +160,121 @@ def parse_csi_data(data):
     except struct.error as e:
         print(f'parse failed {str(e)}')
         return None
+
+class MIMOCsiWriter:
+    def __init__(self, max_records=1000, output_dir="data", timeout_seconds=1.0, rotate_seconds=3.0,
+                 schema_tx_count=2, schema_rx_count=3):
+        self.max_records = max_records
+        self.output_dir = output_dir
+        self.timeout_seconds = timeout_seconds
+        self.rotate_seconds = rotate_seconds
+        self.schema_tx_count = schema_tx_count
+        self.schema_rx_count = schema_rx_count
+        self.current_count = 0
+        self.part_number = 0
+        self.file = None
+        self.writer = None
+        self.base_filename = None
+        self.file_start_time = None
+        
+        # 缓存未完成的PPDU数据
+        self.pending_data = {}  # {timestamp: {'chains': [], 'first_seen': time}}
+        
+        os.makedirs(output_dir, exist_ok=True)
+        self._new_file()
+    
+    def _new_file(self):
+        if self.file:
+            self.file.close()
+        timestamp = datetime.now().strftime("%Y%m%d=%H%M%S")
+        self.base_filename = f"{timestamp}_mimo3s_part{self.part_number}.csv"
+        self.file_path = os.path.join(self.output_dir, self.base_filename)
+        self.file = open(self.file_path, 'w', newline='')
+        self.writer = None
+        self.current_count = 0
+        self.part_number += 1
+        self.file_start_time = time.time()
+        # 初始化固定Schema列
+        self._init_writer_fixed_schema()
+    
+    def _init_writer_fixed_schema(self):
+        fieldnames = ['timestamp']
+        for tx in range(self.schema_tx_count):
+            for rx in range(self.schema_rx_count):
+                for sub in range(512):
+                    fieldnames.append(f'amp_tx{tx}_rx{rx}_sub{sub}')
+        self.writer = csv.DictWriter(self.file, fieldnames=fieldnames)
+        self.writer.writeheader()
+    
+    def _rotate_file_if_needed(self):
+        if self.file_start_time is None:
+            self._new_file()
+            return
+        if time.time() - self.file_start_time >= self.rotate_seconds:
+            self._new_file()
+    
+    def _clean_expired_data(self):
+        current_time = time.time()
+        for timestamp, data in list(self.pending_data.items()):
+            if current_time - data['first_seen'] > self.timeout_seconds:
+                self._process_complete_ppdu(timestamp, data['chains'])
+                if timestamp in self.pending_data:
+                    del self.pending_data[timestamp]
+    
+    def write(self, report):
+        timestamp = report['timestamp']
+        current_time = time.time()
+        self._clean_expired_data()
+        if timestamp not in self.pending_data:
+            self.pending_data[timestamp] = {
+                'chains': [],
+                'first_seen': current_time,
+            }
+        chain_data = {
+            'csi_i': report['csi_i'],
+            'csi_q': report['csi_q'],
+        }
+        self.pending_data[timestamp]['chains'].append(chain_data)
+    
+    def _process_complete_ppdu(self, timestamp, chains):
+        if not chains:
+            return
+        # 轮转
+        self._rotate_file_if_needed()
+        if self.current_count >= self.max_records:
+            self._new_file()
+        
+        # 将实际链按固定Schema映射：行优先 tx->rx
+        # 例如 schema 2x3: 顺序为 (0,0)(0,1)(0,2)(1,0)(1,1)(1,2)
+        row_data = {'timestamp': timestamp}
+        # 预填0
+        for tx in range(self.schema_tx_count):
+            for rx in range(self.schema_rx_count):
+                for sub in range(512):
+                    row_data[f'amp_tx{tx}_rx{rx}_sub{sub}'] = 0.0
+        
+        # 写入实际chains，超出schema的截断
+        max_slots = self.schema_tx_count * self.schema_rx_count
+        use_chains = chains[:max_slots]
+        for idx, chain in enumerate(use_chains):
+            tx_idx = idx // self.schema_rx_count
+            rx_idx = idx % self.schema_rx_count
+            csi_i = np.array(chain['csi_i'])
+            csi_q = np.array(chain['csi_q'])
+            amp = np.sqrt(csi_i**2 + csi_q**2)
+            for sub in range(512):
+                row_data[f'amp_tx{tx_idx}_rx{rx_idx}_sub{sub}'] = float(amp[sub])
+        
+        self.writer.writerow(row_data)
+        self.current_count += 1
+        if timestamp in self.pending_data:
+            del self.pending_data[timestamp]
+    
+    def close(self):
+        # flush pending
+        for ts, data in list(self.pending_data.items()):
+            self._process_complete_ppdu(ts, data['chains'])
+            if ts in self.pending_data:
+                del self.pending_data[ts]
+        if self.file:
+            self.file.close()

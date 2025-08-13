@@ -82,6 +82,7 @@ def udp_ok_listener(ip, app):
 def udp_listener(ip, port, app):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     csv_writer = CSVCsiWriter(max_records = 10000)
+    mimo_writer = MIMOCsiWriter(max_records = 1000)  # 新增MIMO writer
     recv_cnt = 0
     report_cnt = 0
     last_time = time.time()
@@ -98,7 +99,8 @@ def udp_listener(ip, port, app):
             if app.is_csi_plot_updating == False:
                 threading.Thread(target=app.update_plot, daemon=True).start()
             app.update_statistic(report)
-            csv_writer.write(report)
+            csv_writer.write(report)  # 原有的单chain记录
+            mimo_writer.write(report)  # 新增的MIMO聚合记录
             recv_cnt += 1
             report_cnt += 1
         current_time = time.time()
@@ -112,4 +114,6 @@ def udp_listener(ip, port, app):
     #     print('udp_listener')
     #     print(f"Error:{str(e)}")
     # finally:
+    #     csv_writer.close()
+    #     mimo_writer.close()
     #     sock.close()
