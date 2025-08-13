@@ -4,6 +4,7 @@ import socket
 import threading
 import time
 import numpy as np
+import queue
 
 from tkinter import ttk
 
@@ -43,6 +44,15 @@ class ZTECsiTool:
         self.init_csi_config()
         self.init_plot()
         self.init_stat()
+        self.sampling_active = False
+        self.csv_writer = None
+        self.mimo_writer = None
+        self.sample_duration_seconds = 5.0
+        self.sample_timer = None
+        self.sample_queue = None
+        self.sample_writer_thread = None
+        self.sample_writer_running = False
+        self.init_sampling_controls()
 
     def init_csi_config(self):
         self.cfg_widget = {}
@@ -446,6 +456,82 @@ class ZTECsiTool:
         threading.Thread(target=udp_ok_listener, args=(get_default_ip(), self), daemon=True).start()
         print('ZTECsiTool started')
         self.master.mainloop()
+
+    def init_sampling_controls(self):
+        row = self.tot_row + 1
+        self.sample_button = tk.Button(self.cfg_widget['frame'], text='开始采样(5s)', command=self.toggle_sampling, width=15)
+        self.sample_button.grid(row=row, column=0, padx=5, pady=5, sticky='w')
+
+    def toggle_sampling(self):
+        if self.sampling_active:
+            return
+        self.start_sampling()
+
+    def start_sampling(self):
+        if self.sampling_active:
+            return
+        self.sampling_active = True
+        if hasattr(self, 'sample_button'):
+            try:
+                self.sample_button.config(state='disabled', text='采样中...')
+            except Exception:
+                pass
+        self.csv_writer = CSVCsiWriter(max_records = 10000)
+        self.mimo_writer = MIMOCsiWriter(max_records = 1000, rotate_seconds = None)
+        self.sample_queue = queue.Queue(maxsize=10000)
+        self.sample_writer_running = True
+        self.sample_writer_thread = threading.Thread(target=self.sample_writer_worker, daemon=True)
+        self.sample_writer_thread.start()
+        self.sample_timer = threading.Timer(self.sample_duration_seconds, self.stop_sampling)
+        self.sample_timer.start()
+
+    def stop_sampling(self):
+        self.sampling_active = False
+        self.sample_writer_running = False
+        try:
+            if self.sample_writer_thread:
+                self.sample_writer_thread.join(timeout=1.0)
+        except Exception:
+            pass
+        finally:
+            self.sample_writer_thread = None
+        try:
+            if self.csv_writer:
+                self.csv_writer.close()
+        except Exception:
+            pass
+        finally:
+            self.csv_writer = None
+        try:
+            if self.mimo_writer:
+                self.mimo_writer.close()
+        except Exception:
+            pass
+        finally:
+            self.mimo_writer = None
+        self.sample_queue = None
+        if hasattr(self, 'sample_button'):
+            try:
+                self.master.after(0, lambda: self.sample_button.config(state='normal', text='开始采样(5s)'))
+            except Exception:
+                pass
+
+    def sample_writer_worker(self):
+        while self.sample_writer_running or (self.sample_queue is not None and not self.sample_queue.empty()):
+            try:
+                report = self.sample_queue.get(timeout=0.2)
+            except Exception:
+                continue
+            try:
+                if self.csv_writer:
+                    self.csv_writer.write(report)
+            except Exception:
+                pass
+            try:
+                if self.mimo_writer:
+                    self.mimo_writer.write(report)
+            except Exception:
+                pass
 
 if __name__ == "__main__":
     app = ZTECsiTool()

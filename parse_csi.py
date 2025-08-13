@@ -162,7 +162,7 @@ def parse_csi_data(data):
         return None
 
 class MIMOCsiWriter:
-    def __init__(self, max_records=1000, output_dir="data", timeout_seconds=1.0, rotate_seconds=3.0,
+    def __init__(self, max_records=1000, output_dir="data", timeout_seconds=1.0, rotate_seconds=5.0,
                  schema_tx_count=2, schema_rx_count=3):
         self.max_records = max_records
         self.output_dir = output_dir
@@ -187,7 +187,7 @@ class MIMOCsiWriter:
         if self.file:
             self.file.close()
         timestamp = datetime.now().strftime("%Y%m%d=%H%M%S")
-        self.base_filename = f"{timestamp}_mimo3s_part{self.part_number}.csv"
+        self.base_filename = f"{timestamp}_mimo5s_part{self.part_number}.csv"
         self.file_path = os.path.join(self.output_dir, self.base_filename)
         self.file = open(self.file_path, 'w', newline='')
         self.writer = None
@@ -209,6 +209,8 @@ class MIMOCsiWriter:
     def _rotate_file_if_needed(self):
         if self.file_start_time is None:
             self._new_file()
+            return
+        if self.rotate_seconds is None:
             return
         if time.time() - self.file_start_time >= self.rotate_seconds:
             self._new_file()
